@@ -238,6 +238,8 @@ def source_list() -> List[Dict[str, str]]:
          "path": _secret("GITHUB_CG_CAMPAIGN_PATH", "cg_campaign_log.json")},
         {"key": "mp_sent", "app": "MY PA", "label": "MY PA trial emails", "repo": mp, "tok": mp_t,
          "path": _secret("GITHUB_MYPA_LOG_PATH", "mypa_sent_log.json")},
+        {"key": "mp_xmas", "app": "MY PA", "label": "MY PA Christmas offers", "repo": mp, "tok": mp_t,
+         "path": _secret("GITHUB_MYPA_XMAS_LOG_PATH", "mypa_xmas_sent_log.json")},
         {"key": "sv_resp", "app": "Survey", "label": "Quote surveys completed",
          "repo": _secret("SV_GITHUB_REPO", default_repo),
          "tok": "SV_GITHUB_TOKEN" if _secret("SV_GITHUB_TOKEN") else default_tok,
@@ -452,13 +454,16 @@ def build_events(logs: Dict[str, Dict[str, Any]]) -> pd.DataFrame:
                      "Email": rep_.get("email") or "", "Detail": "🎄 Set up on the phone system", "By": r.get("by") or "",
                      "How": "Customer Growth", "Zoho": zoho_url("Accounts", aid)})
 
-    # MY PA: free 1-week trial emails, keyed by the Zoho lead id
-    for key, r in logs.get("mp_sent", {}).items():
+    # MY PA: free 1-week trial and Christmas 3-month offer emails, keyed by the Zoho lead id
+    for key, r in [kr for src_ in ("mp_sent", "mp_xmas") for kr in
+                   [(k_, dict(r_, _xmas=src_ == "mp_xmas") if isinstance(r_, dict) else r_)
+                    for k_, r_ in logs.get(src_, {}).items()]]:
         if not isinstance(r, dict) or not is_email(r):
             continue
         rows.append({"When": parse_when(r.get("sent_at")), "App": "MY PA", "Activity": "Trial offered", "Sector": r.get("vertical") or "",
                      "Firm": r.get("company_name") or key, "Contact": r.get("contact") or "", "Email": r.get("to") or "",
-                     "Detail": r.get("subject") or "", "By": r.get("sent_by") or "", "How": how_sent(r),
+                     "Detail": ("🎄 Christmas offer · " if r.get("_xmas") else "") + (r.get("subject") or ""),
+                     "By": r.get("sent_by") or "", "How": how_sent(r),
                      "Zoho": zoho_url("Leads", key)})
 
     # Quote surveys: sent from Prospect Engine / Lead Revival, completed in the survey app. Linked together here.
@@ -521,6 +526,8 @@ def week_stats(ev: pd.DataFrame, end: date, eng: Optional[pd.DataFrame] = None) 
         "leads_all": int((ev["Activity"] == "Added to Zoho").sum()),
         "via_zoho": int((em_cur["How"] == "Sent from Zoho").sum()),
         "trials": int((em_cur["Activity"] == "Trial offered").sum()),
+        "xmas_offers": int(((em_cur["Activity"] == "Trial offered")
+                            & em_cur["Detail"].astype(str).str.startswith("🎄")).sum()),
         "per_app": per_app, "daily": daily, "busiest": busiest,
         "busiest_n": sum(daily[busiest].values()) if busiest else 0,
         "sectors": [(k, int(v)) for k, v in sectors.items()],
@@ -1774,7 +1781,11 @@ def weekly_pdf(ws: Dict[str, Any]) -> bytes:
     if ws["campaigns"]:
         bullets.append("Customer campaigns sent: " + ", ".join(f"{k} ({v})" for k, v in ws["campaigns"]) + ".")
     if ws["trials"]:
-        bullets.append(f"{ws['trials']:,} businesses offered a free 1-week MY PA Connect trial.")
+        _xo = ws.get("xmas_offers", 0)
+        if ws["trials"] - _xo:
+            bullets.append(f"{ws['trials'] - _xo:,} businesses offered a free 1-week MY PA Connect trial.")
+        if _xo:
+            bullets.append(f"{_xo:,} businesses sent the MY PA Christmas offer (3-month trial at a discounted rate).")
     if ws.get("eng"):
         bullets.append(eng_sentence(ws["eng"]))
     if ws.get("xmas"):
@@ -2209,7 +2220,7 @@ def engagement_sends(logs: Dict[str, Dict[str, Any]], since: datetime) -> List[D
     for key, r in logs.get("lr_sent", {}).items():
         if isinstance(r, dict) and r.get("via") == "zoho":
             add("Lead Revival", "Leads", key, r, r.get("company_name") or key)
-    for key, r in logs.get("mp_sent", {}).items():
+    for key, r in [kr for src_ in ("mp_sent", "mp_xmas") for kr in logs.get(src_, {}).items()]:
         if isinstance(r, dict) and r.get("via") == "zoho":
             add("MY PA", "Leads", key, r, r.get("company_name") or key)
     for key, r in logs.get("cg_sent", {}).items():
@@ -2595,7 +2606,7 @@ render_html(
     + kpi("Prospect Engine", "New prospects emailed", pe_em_today, pe_em_total, "Pitch emails to new firms")
     + kpi("Lead Revival", "Lead revivals emailed", lr_today, lr_total, "Old Zoho leads re-contacted")
     + kpi("Customer Growth", "Customer growth emails", cg_today, cg_total, f"{cg_up:,} upsell · {cg_camp:,} campaign")
-    + kpi("MY PA", "Free trials offered", mp_today, mp_total, "MY PA Connect free 1-week trial emails")
+    + kpi("MY PA", "Trials offered", mp_today, mp_total, "Free 1-week trial and 🎄 Christmas offer emails")
     + "</div>"
 )
 
