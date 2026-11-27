@@ -230,6 +230,8 @@ def source_list() -> List[Dict[str, str]]:
          "path": _secret("GITHUB_LOG_PATH", "sent_log.json")},
         {"key": "pe_zoho", "app": "Prospect Engine", "label": "Prospects added to Zoho", "repo": pe, "tok": pe_t,
          "path": _secret("GITHUB_ZOHO_LEADS_PATH", "zoho_leads.json")},
+        {"key": "lr_cctv", "app": "Lead Revival", "label": "CCTV security notices", "repo": lr, "tok": lr_t,
+         "path": _secret("GITHUB_CRM_CCTV_LOG_PATH", "crm_cctv_sent_log.json")},
         {"key": "lr_sent", "app": "Lead Revival", "label": "Lead Revival emails", "repo": lr, "tok": lr_t,
          "path": _secret("GITHUB_CRM_LOG_PATH", "crm_sent_log.json")},
         {"key": "cg_sent", "app": "Customer Growth", "label": "Upsell emails", "repo": cg, "tok": cg_t,
@@ -405,13 +407,14 @@ def build_events(logs: Dict[str, Dict[str, Any]]) -> pd.DataFrame:
                      "Detail": r.get("subject") or r.get("vertical") or "", "By": r.get("sent_by") or "",
                      "How": how_sent(r), "Zoho": link})
 
-    # Lead Revival: keyed by the Zoho lead id
-    for key, r in logs.get("lr_sent", {}).items():
+    # Lead Revival: keyed by the Zoho lead id (pitches, plus the 📹 CCTV security notice campaign)
+    for key, r in [(k_, dict(r_, _cctv=src_ == "lr_cctv") if isinstance(r_, dict) else r_)
+                   for src_ in ("lr_sent", "lr_cctv") for k_, r_ in logs.get(src_, {}).items()]:
         if not isinstance(r, dict) or not is_email(r):
             continue
         rows.append({"When": parse_when(r.get("sent_at")), "App": "Lead Revival", "Activity": "Emailed", "Sector": r.get("vertical") or "",
                      "Firm": r.get("company_name") or key, "Contact": r.get("contact") or "", "Email": r.get("to") or "",
-                     "Detail": r.get("subject") or "", "By": r.get("sent_by") or "", "How": how_sent(r),
+                     "Detail": ("📹 CCTV notice · " if r.get("_cctv") else "") + (r.get("subject") or ""), "By": r.get("sent_by") or "", "How": how_sent(r),
                      "Zoho": zoho_url("Leads", key)})
 
     # Customer Growth: upsell emails, keyed by the Zoho account id
@@ -526,6 +529,8 @@ def week_stats(ev: pd.DataFrame, end: date, eng: Optional[pd.DataFrame] = None) 
         "leads_all": int((ev["Activity"] == "Added to Zoho").sum()),
         "via_zoho": int((em_cur["How"] == "Sent from Zoho").sum()),
         "trials": int((em_cur["Activity"] == "Trial offered").sum()),
+        "cctv_notices": int(((em_cur["App"] == "Lead Revival")
+                             & em_cur["Detail"].astype(str).str.startswith("📹")).sum()),
         "xmas_offers": int(((em_cur["Activity"] == "Trial offered")
                             & em_cur["Detail"].astype(str).str.startswith("🎄")).sum()),
         "per_app": per_app, "daily": daily, "busiest": busiest,
@@ -1780,6 +1785,8 @@ def weekly_pdf(ws: Dict[str, Any]) -> bytes:
         bullets.append("Top sectors pitched: " + ", ".join(f"{k} ({v})" for k, v in ws["sectors"]) + ".")
     if ws["campaigns"]:
         bullets.append("Customer campaigns sent: " + ", ".join(f"{k} ({v})" for k, v in ws["campaigns"]) + ".")
+    if ws.get("cctv_notices"):
+        bullets.append(f"{ws['cctv_notices']:,} businesses sent the CCTV security notice (Hikvision vulnerability).")
     if ws["trials"]:
         _xo = ws.get("xmas_offers", 0)
         if ws["trials"] - _xo:
@@ -2217,7 +2224,7 @@ def engagement_sends(logs: Dict[str, Dict[str, Any]], since: datetime) -> List[D
             z = zl.get(cn) or {}
             if z.get("status") != "customer":
                 add("Prospect Engine", "Leads", z.get("id"), r, r.get("company_name") or cn)
-    for key, r in logs.get("lr_sent", {}).items():
+    for key, r in [kr for src_ in ("lr_sent", "lr_cctv") for kr in logs.get(src_, {}).items()]:
         if isinstance(r, dict) and r.get("via") == "zoho":
             add("Lead Revival", "Leads", key, r, r.get("company_name") or key)
     for key, r in [kr for src_ in ("mp_sent", "mp_xmas") for kr in logs.get(src_, {}).items()]:
@@ -2604,7 +2611,7 @@ render_html(
     + kpi("Prospect Engine", "New prospects added to Zoho", pe_added_today, pe_added_total,
           "New leads only. Firms already in Zoho aren't counted.")
     + kpi("Prospect Engine", "New prospects emailed", pe_em_today, pe_em_total, "Pitch emails to new firms")
-    + kpi("Lead Revival", "Lead revivals emailed", lr_today, lr_total, "Old Zoho leads re-contacted")
+    + kpi("Lead Revival", "Lead revivals emailed", lr_today, lr_total, "Old Zoho leads re-contacted, incl. 📹 CCTV notices")
     + kpi("Customer Growth", "Customer growth emails", cg_today, cg_total, f"{cg_up:,} upsell · {cg_camp:,} campaign")
     + kpi("MY PA", "Trials offered", mp_today, mp_total, "Free 1-week trial and 🎄 Christmas offer emails")
     + "</div>"
